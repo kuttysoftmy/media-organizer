@@ -61,6 +61,10 @@ Settings window-la Provider pick pannu:
 AI ku default filename mattum dhaan pogum. "Send image content to AI"
 ON panna dhaan image bytes pogum (Custom URL na image Mac-a vittu veliya pogum).
 
+Fetch Models button provider models list fetch panni selector-la kaattum.
+Vision models-uku `• vision` tag varum. Model blank na, image-send ON bodhu
+first vision model auto-pick aagum.
+
 Test Connection button server reach aagudha nu kaatum.
 
 ## Build

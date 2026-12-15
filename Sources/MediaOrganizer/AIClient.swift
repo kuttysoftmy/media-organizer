@@ -26,6 +26,42 @@ enum AIClientError: LocalizedError, Equatable {
 protocol AIProviderClient {
     func suggest(for fileURL: URL, settings: Settings) async throws -> AISuggestion
     func testConnection(settings: Settings) async throws -> String
+    /// Lists models the provider offers (Ollama /api/tags, Custom /models).
+    func fetchModels(settings: Settings) async throws -> [FetchedModel]
+}
+
+struct FetchedModel: Equatable {
+    let name: String
+    let isVisionLikely: Bool
+
+    /// Dropdown label: vision models get a marker so they are easy to pick.
+    var displayName: String { isVisionLikely ? "\(name)  • vision" : name }
+}
+
+enum ModelCatalog {
+    private static let visionPatterns = [
+        "llava", "bakllava", "moondream", "minicpm-v", "cogvlm", "internvl",
+        "pixtral", "blip", "vision", "multimodal", "gemma3",
+        "-vl", "vl-", "vl:", "2.5vl", "2vl", "3vl",
+    ]
+
+    static func isVisionModel(_ name: String) -> Bool {
+        let lowered = name.lowercased()
+        return visionPatterns.contains { lowered.contains($0) }
+    }
+
+    static func makeFetched(_ names: [String]) -> [FetchedModel] {
+        names.map { FetchedModel(name: $0, isVisionLikely: isVisionModel($0)) }
+    }
+
+    /// Sensible default: vision-capable first when images will be sent,
+    /// otherwise simply the first model in the provider list.
+    static func preferred(_ models: [FetchedModel], preferVision: Bool) -> String? {
+        if preferVision, let vision = models.first(where: \.isVisionLikely) {
+            return vision.name
+        }
+        return models.first?.name
+    }
 }
 
 enum AIClientFactory {
@@ -130,30 +166,37 @@ struct OllamaClient: AIProviderClient {
     }
 
     func testConnection(settings: Settings) async throws -> String {
+        let models = try await fetchModels(settings: settings)
+        guard !models.isEmpty else { throw AIClientError.modelMissing }
+        let picked = ModelCatalog.preferred(models, preferVision: settings.sendImageToAI) ?? ""
+        return "Ollama connected. Models: \(models.count) (using: \(picked))"
+    }
+
+    func fetchModels(settings: Settings) async throws -> [FetchedModel] {
         let base = settings.ollamaURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let models = try await fetchModelNames(base: base)
-        guard let first = models.first else { throw AIClientError.modelMissing }
-        return "Ollama connected. Models: \(models.count) (first: \(first))"
-    }
-
-    private func resolveModel(base: String, settings: Settings) async throws -> String {
-        let wanted = settings.ollamaModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !wanted.isEmpty { return wanted }
-        let models = try await fetchModelNames(base: base)
-        guard let first = models.first else { throw AIClientError.modelMissing }
-        return first
-    }
-
-    private func fetchModelNames(base: String) async throws -> [String] {
         guard let url = URL(string: base + "/api/tags") else {
             throw AIClientError.badURL(base)
         }
         let (data, response) = try await SuggestionParser.session().data(from: url)
         try checkHTTP(response)
+        return Self.parseTags(data)
+    }
+
+    static func parseTags(_ data: Data) -> [FetchedModel] {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let models = json["models"] as? [[String: Any]]
         else { return [] }
-        return models.compactMap { $0["name"] as? String }
+        return ModelCatalog.makeFetched(models.compactMap { $0["name"] as? String })
+    }
+
+    private func resolveModel(base: String, settings: Settings) async throws -> String {
+        let wanted = settings.ollamaModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !wanted.isEmpty { return wanted }
+        let models = try await fetchModels(settings: settings)
+        guard let picked = ModelCatalog.preferred(models, preferVision: settings.sendImageToAI) else {
+            throw AIClientError.modelMissing
+        }
+        return picked
     }
 
     private func checkHTTP(_ response: URLResponse) throws {
@@ -168,8 +211,7 @@ struct OllamaClient: AIProviderClient {
 struct CustomURLClient: AIProviderClient {
     func suggest(for fileURL: URL, settings: Settings) async throws -> AISuggestion {
         let base = normalizedBase(settings.customURL)
-        let model = settings.customModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !model.isEmpty else { throw AIClientError.modelMissing }
+        let model = try await resolveModel(settings: settings)
         guard let url = URL(string: base + "/chat/completions") else {
             throw AIClientError.badURL(base)
         }
@@ -209,6 +251,13 @@ struct CustomURLClient: AIProviderClient {
     }
 
     func testConnection(settings: Settings) async throws -> String {
+        let models = try await fetchModels(settings: settings)
+        guard !models.isEmpty else { throw AIClientError.modelMissing }
+        let picked = ModelCatalog.preferred(models, preferVision: settings.sendImageToAI) ?? ""
+        return "Connected. Models: \(models.count) (using: \(picked))"
+    }
+
+    func fetchModels(settings: Settings) async throws -> [FetchedModel] {
         let base = normalizedBase(settings.customURL)
         guard let url = URL(string: base + "/models") else {
             throw AIClientError.badURL(base)
@@ -220,11 +269,24 @@ struct CustomURLClient: AIProviderClient {
         }
         let (data, response) = try await SuggestionParser.session().data(for: request)
         try checkHTTP(response)
-        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let models = json["data"] as? [[String: Any]] {
-            return "Connected. Models: \(models.count)"
+        return Self.parseModels(data)
+    }
+
+    static func parseModels(_ data: Data) -> [FetchedModel] {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = json["data"] as? [[String: Any]]
+        else { return [] }
+        return ModelCatalog.makeFetched(models.compactMap { $0["id"] as? String })
+    }
+
+    private func resolveModel(settings: Settings) async throws -> String {
+        let wanted = settings.customModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !wanted.isEmpty { return wanted }
+        let models = try await fetchModels(settings: settings)
+        guard let picked = ModelCatalog.preferred(models, preferVision: settings.sendImageToAI) else {
+            throw AIClientError.modelMissing
         }
-        return "Connected."
+        return picked
     }
 
     private func normalizedBase(_ raw: String) -> String {

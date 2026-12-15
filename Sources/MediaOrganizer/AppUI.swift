@@ -186,11 +186,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var settleValue: NSTextField!
     private var providerPopup: NSPopUpButton!
     private var ollamaURLField: NSTextField!
-    private var ollamaModelField: NSTextField!
+    private var ollamaModelField: NSComboBox!
     private var customURLField: NSTextField!
-    private var customModelField: NSTextField!
+    private var customModelField: NSComboBox!
     private var customKeyField: NSSecureTextField!
     private var sendImageBox: NSButton!
+    private var fetchStatusLabel: NSTextField!
+    private var visionHintLabel: NSTextField!
     private var testResultLabel: NSTextField!
 
     func showWindow() {
@@ -204,7 +206,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     private func buildWindow() {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 490),
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 545),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -216,7 +218,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window = win
 
         let content = win.contentView!
-        var y: CGFloat = 450
+        var y: CGFloat = 505
 
         func sectionLabel(_ text: String) {
             let field = NSTextField(labelWithString: text)
@@ -250,6 +252,17 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             field.frame = NSRect(x: 20, y: y + 4, width: 120, height: 18)
             content.addSubview(field)
         }
+        func modelCombo() -> NSComboBox {
+            // Editable combo: pick from fetched list or type a name.
+            let combo = NSComboBox(frame: NSRect(x: 150, y: y, width: 370, height: 22))
+            combo.font = NSFont.systemFont(ofSize: 12)
+            combo.numberOfVisibleItems = 10
+            combo.target = self
+            combo.action = #selector(saveAll)
+            content.addSubview(combo)
+            y -= 30
+            return combo
+        }
 
         sectionLabel("Watched folders (auto-move)")
         watchDownloadsBox = checkBox("Downloads", action: #selector(saveAll))
@@ -279,9 +292,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         y -= 34
 
         rowLabel("Ollama URL:"); ollamaURLField = textField(placeholder: "http://localhost:11434")
-        rowLabel("Ollama model:"); ollamaModelField = textField(placeholder: "blank = first Ollama model")
+        rowLabel("Ollama model:"); ollamaModelField = modelCombo()
         rowLabel("Custom URL:"); customURLField = textField(placeholder: "http://localhost:3000/v1  (EasyCLIProxyAPI maari)")
-        rowLabel("Custom model:"); customModelField = textField(placeholder: "Model name")
+        rowLabel("Custom model:"); customModelField = modelCombo()
         rowLabel("API key:"); customKeyField = NSSecureTextField()
         customKeyField.placeholderString = "Illa na blank"
         customKeyField.font = NSFont.systemFont(ofSize: 12)
@@ -290,6 +303,22 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         customKeyField.action = #selector(saveAll)
         content.addSubview(customKeyField)
         y -= 30
+
+        rowLabel("Models:")
+        let fetchButton = NSButton(title: "Fetch Models", target: self, action: #selector(fetchModelsClicked))
+        fetchButton.frame = NSRect(x: 150, y: y, width: 150, height: 24)
+        content.addSubview(fetchButton)
+        fetchStatusLabel = NSTextField(labelWithString: "")
+        fetchStatusLabel.font = NSFont.systemFont(ofSize: 11)
+        fetchStatusLabel.frame = NSRect(x: 310, y: y + 3, width: 210, height: 18)
+        content.addSubview(fetchStatusLabel)
+        y -= 30
+
+        visionHintLabel = NSTextField(wrappingLabelWithString: "")
+        visionHintLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        visionHintLabel.frame = NSRect(x: 20, y: y - 2, width: 500, height: 28)
+        content.addSubview(visionHintLabel)
+        y -= 34
 
         sendImageBox = checkBox("Send image content to AI", action: #selector(saveAll))
         let warning = NSTextField(wrappingLabelWithString: "Default OFF: AI filename mattum paakkum. ON na Custom URL la image veliya pogum.")
@@ -308,7 +337,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         content.addSubview(testResultLabel)
 
         let footer = kuttySoftLinkField(
-            frame: NSRect(x: 320, y: 12, width: 200, height: 18), alignment: .right)
+            frame: NSRect(x: 320, y: 6, width: 200, height: 18), alignment: .right)
         content.addSubview(footer)
     }
 
@@ -331,6 +360,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         customModelField.stringValue = settings.customModel
         customKeyField.stringValue = settings.customAPIKey
         sendImageBox.state = settings.sendImageToAI ? .on : .off
+        updateVisionHint()
     }
 
     @objc private func settleChanged() {
@@ -348,11 +378,94 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             settings.provider = provider
         }
         settings.ollamaURL = ollamaURLField.stringValue
-        settings.ollamaModel = ollamaModelField.stringValue
+        settings.ollamaModel = comboModelName(ollamaModelField)
         settings.customURL = customURLField.stringValue
-        settings.customModel = customModelField.stringValue
+        settings.customModel = comboModelName(customModelField)
         settings.customAPIKey = customKeyField.stringValue
         settings.sendImageToAI = sendImageBox.state == .on
+        updateVisionHint()
+    }
+
+    /// Combo items carry a "• vision" marker; the stored model name must not.
+    private func comboModelName(_ combo: NSComboBox) -> String {
+        var value = combo.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let marker = "• vision"
+        if value.hasSuffix(marker) {
+            value = String(value.dropLast(marker.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return value
+    }
+
+    private func updateVisionHint() {
+        guard let hint = visionHintLabel else { return }
+        switch settings.provider {
+        case .off:
+            hint.stringValue = "AI OFF — extension rules mattum."
+            hint.textColor = .secondaryLabelColor
+        case .ollama, .custom:
+            guard settings.sendImageToAI else {
+                hint.stringValue = "Image AI-ku anuppadhaala vision model thevai illa."
+                hint.textColor = .secondaryLabelColor
+                return
+            }
+            let isCustom = settings.provider == .custom
+            let model = isCustom ? comboModelName(customModelField) : comboModelName(ollamaModelField)
+            if model.isEmpty {
+                hint.stringValue = "Fetch Models panni vision model select pannu (• vision tag)."
+                hint.textColor = .systemOrange
+            } else if ModelCatalog.isVisionModel(model) {
+                hint.stringValue = "Vision model ok: \(model)"
+                hint.textColor = .systemGreen
+            } else {
+                hint.stringValue = "⚠ \(model) vision illa — image puriyaadhu. Vision model select pannu."
+                hint.textColor = .systemRed
+            }
+        }
+    }
+
+    @objc private func fetchModelsClicked() {
+        saveAll()
+        fetchStatusLabel.stringValue = "Fetching..."
+        guard let client = AIClientFactory.client(for: settings.provider) else {
+            fetchStatusLabel.stringValue = "Provider OFF."
+            return
+        }
+        let provider = settings.provider
+        let settings = Settings.shared
+        Task {
+            do {
+                let models = try await client.fetchModels(settings: settings)
+                await MainActor.run { self.applyFetchedModels(models, provider: provider) }
+            } catch {
+                await MainActor.run {
+                    self.fetchStatusLabel.stringValue = "Fetch fail: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func applyFetchedModels(_ models: [FetchedModel], provider: AIProvider) {
+        let combo: NSComboBox = provider == .custom ? customModelField : ollamaModelField
+        let current = comboModelName(combo)
+        combo.removeAllItems()
+        for model in models {
+            combo.addItem(withObjectValue: model.displayName)
+        }
+        if current.isEmpty,
+           let picked = ModelCatalog.preferred(models, preferVision: settings.sendImageToAI) {
+            combo.stringValue = picked
+            if provider == .custom {
+                settings.customModel = picked
+            } else {
+                settings.ollamaModel = picked
+            }
+        } else {
+            combo.stringValue = current
+        }
+        let visionCount = models.filter(\.isVisionLikely).count
+        fetchStatusLabel.stringValue = "\(models.count) models. Vision: \(visionCount)"
+        updateVisionHint()
     }
 
     @objc private func testConnection() {
