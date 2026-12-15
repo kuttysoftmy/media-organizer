@@ -101,10 +101,10 @@ struct MoveRecord: Equatable, Codable {
 }
 
 /// Rule-based organizer core. No UI, no network: unit-testable.
-/// Safety rules: recursive scan, but hidden folders, *_files asset
-/// folders, app bundles and already-organized destination folders are
-/// skipped; partial downloads skipped; a file must stay unchanged for
-/// `settleSeconds`; never overwrite. Move history persists to disk.
+/// Safety rules: surface-level scan only (files directly inside watched
+/// folders; subfolder contents are never touched); hidden and partial
+/// files skipped; a file must stay unchanged for `settleSeconds`;
+/// never overwrite. Move history persists to disk.
 final class Organizer {
     let watchedFolders: [URL]
     let settleSeconds: Int
@@ -175,48 +175,25 @@ final class Organizer {
         return (size.int64Value, modified)
     }
 
-    /// Regular files anywhere under the watched folders (recursive),
-    /// excluding hidden entries, partial downloads, HTML asset folders
-    /// (*_files), bundles, and the already-organized destination folders
-    /// directly under a watched root. On Desktop only screenshots count.
+    /// Surface-level only: regular files directly inside the watched
+    /// folders. Files inside subfolders are never touched — app/profile
+    /// folders like FirefoxPortable stay intact. Hidden files and
+    /// partial downloads are skipped. On Desktop only screenshots count.
     func candidateFiles() -> [URL] {
         var result: [URL] = []
         for root in watchedFolders {
-            // Compare normalized paths: trailing slashes differ between
-            // enumerator URLs and hand-built URLs.
             let isDesktop = Self.normalizedPath(root) == Self.normalizedPath(desktopFolder)
-            guard let enumerator = fileManager.enumerator(
-                at: root, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey]
+            guard let entries = try? fileManager.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: [.isRegularFileKey], options: []
             ) else { continue }
-            for case let url as URL in enumerator {
-                let name = url.lastPathComponent
-                let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
-                if values?.isDirectory == true {
-                    if shouldSkipDirectory(url, root: root) {
-                        enumerator.skipDescendants()
-                    }
-                    continue
-                }
-                if name.hasPrefix(".") { continue }
-                if Classifier.isPartialDownload(name) { continue }
-                if isDesktop, !Classifier.isScreenshotName(name) { continue }
-                if values?.isRegularFile == true { result.append(url) }
+            for url in entries where !url.lastPathComponent.hasPrefix(".") {
+                if Classifier.isPartialDownload(url.lastPathComponent) { continue }
+                if isDesktop, !Classifier.isScreenshotName(url.lastPathComponent) { continue }
+                let isFile = (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile ?? false
+                if isFile { result.append(url) }
             }
         }
         return result.sorted { $0.path < $1.path }
-    }
-
-    private func shouldSkipDirectory(_ url: URL, root: URL) -> Bool {
-        let name = url.lastPathComponent
-        if name.hasPrefix(".") { return true }        // .git, .cache, hidden dirs
-        if name.hasSuffix("_files") { return true }   // HTML asset folders stay intact
-        if name == "node_modules" { return true }
-        let ext = (name as NSString).pathExtension.lowercased()
-        if ["app", "photoslibrary", "musiclibrary"].contains(ext) { return true }
-        // Already-organized groups living directly under a watched root.
-        if Self.normalizedPath(url.deletingLastPathComponent()) == Self.normalizedPath(root),
-           ["Archives", "Apps", "Code", "Other"].contains(name) { return true }
-        return false
     }
 
     private static func normalizedPath(_ url: URL) -> String {
