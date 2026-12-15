@@ -190,7 +190,16 @@ final class Organizer {
                 if Classifier.isPartialDownload(url.lastPathComponent) { continue }
                 if isDesktop, !Classifier.isScreenshotName(url.lastPathComponent) { continue }
                 let isFile = (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile ?? false
-                if isFile { result.append(url) }
+                guard isFile else { continue }
+                // Already where the rules want it (e.g. a document inside
+                // Documents itself): never a candidate, so it cannot loop
+                // through organize/AI attempts forever.
+                let dest = destinationFolder(
+                    for: Classifier.group(forFileName: url.lastPathComponent), in: root)
+                if Self.normalizedPath(dest) == Self.normalizedPath(url.deletingLastPathComponent()) {
+                    continue
+                }
+                result.append(url)
             }
         }
         return result.sorted { $0.path < $1.path }
@@ -246,15 +255,110 @@ final class Organizer {
     /// "name 3.ext", ... and never overwrites an existing file.
     @discardableResult
     func move(_ fileURL: URL, to group: MediaGroup, tags: [String] = [], now: Date = Date()) throws -> URL {
-        guard let root = watchedFolders.first(where: { fileURL.path.hasPrefix($0.path + "/") }) else {
+        guard let root = sourceWatchedRoot(for: fileURL) else {
             throw OrganizerError.outsideWatchedFolder
         }
+        let (destination, moved) = try performMove(fileURL, to: group, root: root)
+        guard moved else { return fileURL }
+        let record = MoveRecord(
+            fileName: fileURL.lastPathComponent,
+            group: group,
+            tags: tags,
+            destinationName: destination.lastPathComponent,
+            date: now
+        )
+        lock.lock(); history.append(record); lock.unlock()
+        saveHistory()
+        onMove?(record)
+        return destination
+    }
+
+    /// Background AI correction: move an already-moved file to the AI's
+    /// group and update its history record in place (no duplicate record).
+    @discardableResult
+    func correctMove(at destURL: URL, to group: MediaGroup, tags: [String]) throws -> MoveRecord {
+        lock.lock()
+        guard let index = findRecordIndex(for: destURL) else {
+            lock.unlock()
+            throw OrganizerError.recordNotFound
+        }
+        let original = history[index]
+        lock.unlock()
+
+        let root = sourceRoot(for: destURL)
+        let (newDest, _) = try performMove(destURL, to: group, root: root)
+
+        lock.lock()
+        let updated = MoveRecord(
+            fileName: original.fileName, group: group, tags: tags,
+            destinationName: newDest.lastPathComponent, date: original.date)
+        history[index] = updated
+        lock.unlock()
+        saveHistory()
+        onMove?(updated)
+        return updated
+    }
+
+    /// Attach AI tags to an existing move record. Returns the updated
+    /// record, or nil when no record matches the destination file.
+    @discardableResult
+    func updateTags(at destURL: URL, tags: [String]) -> MoveRecord? {
+        lock.lock()
+        guard let index = findRecordIndex(for: destURL) else {
+            lock.unlock()
+            return nil
+        }
+        let old = history[index]
+        let updated = MoveRecord(
+            fileName: old.fileName, group: old.group, tags: tags,
+            destinationName: old.destinationName, date: old.date)
+        history[index] = updated
+        lock.unlock()
+        saveHistory()
+        onMove?(updated)
+        return updated
+    }
+
+    /// Caller must hold lock.
+    private func findRecordIndex(for destURL: URL) -> Int? {
+        let parentName = destURL.deletingLastPathComponent().lastPathComponent
+        return history.lastIndex(where: {
+            $0.destinationName == destURL.lastPathComponent
+                && parentFolderName(for: $0.group) == parentName
+        })
+    }
+
+    private func parentFolderName(for group: MediaGroup) -> String {
+        switch group {
+        case .images: return "Pictures"
+        case .screenshots: return "Screenshot"
+        case .videos: return "Videos"
+        case .music: return "Music"
+        case .documents: return "Documents"
+        case .archives, .apps, .code, .other: return group.folderName
+        }
+    }
+
+    private func sourceWatchedRoot(for fileURL: URL) -> URL? {
+        watchedFolders.first(where: {
+            Self.normalizedPath(fileURL).hasPrefix(Self.normalizedPath($0) + "/")
+        })
+    }
+
+    /// Root to resolve source-relative destinations from: the watched
+    /// folder containing the file, or (for already-moved files) two
+    /// levels above it.
+    private func sourceRoot(for url: URL) -> URL {
+        if let watched = sourceWatchedRoot(for: url) { return watched }
+        return url.deletingLastPathComponent().deletingLastPathComponent()
+    }
+
+    /// Returns (destination, moved). moved=false means already in place.
+    private func performMove(_ fileURL: URL, to group: MediaGroup, root: URL) throws -> (URL, Bool) {
         let folder = destinationFolder(for: group, in: root)
-        // Already in the destination folder (e.g. a document that came
-        // from Documents itself): nothing to move.
         if Self.normalizedPath(folder) == Self.normalizedPath(fileURL.deletingLastPathComponent()) {
             forget(fileURL)
-            return fileURL
+            return (fileURL, false)
         }
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
 
@@ -270,20 +374,11 @@ final class Organizer {
 
         try fileManager.moveItem(at: fileURL, to: destination)
         forget(fileURL)
-        let record = MoveRecord(
-            fileName: fileURL.lastPathComponent,
-            group: group,
-            tags: tags,
-            destinationName: destination.lastPathComponent,
-            date: now
-        )
-        lock.lock(); history.append(record); lock.unlock()
-        saveHistory()
-        onMove?(record)
-        return destination
+        return (destination, true)
     }
 }
 
 enum OrganizerError: Error {
     case outsideWatchedFolder
+    case recordNotFound
 }

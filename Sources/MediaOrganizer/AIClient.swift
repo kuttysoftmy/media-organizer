@@ -3,6 +3,9 @@ import Foundation
 struct AISuggestion: Equatable {
     let group: MediaGroup
     let tags: [String]
+    /// True only for clean JSON replies. Loose pattern matches (weak
+    /// models echoing the prompt) must never override a rules move.
+    let strict: Bool
 }
 
 enum AIClientError: LocalizedError, Equatable {
@@ -55,12 +58,24 @@ enum ModelCatalog {
     }
 
     /// Sensible default: vision-capable first when images will be sent,
-    /// otherwise simply the first model in the provider list.
+    /// otherwise simply the first model in the provider list. Among
+    /// vision models, strong instruction-followers (qwen-vl, then llava)
+    /// beat echo-prone ones (moondream) regardless of list order.
     static func preferred(_ models: [FetchedModel], preferVision: Bool) -> String? {
-        if preferVision, let vision = models.first(where: \.isVisionLikely) {
-            return vision.name
+        if preferVision {
+            let vision = models.filter(\.isVisionLikely)
+            if let best = vision.min(by: { visionRank($0.name) < visionRank($1.name) }) {
+                return best.name
+            }
         }
         return models.first?.name
+    }
+
+    private static func visionRank(_ name: String) -> Int {
+        let lowered = name.lowercased()
+        if lowered.contains("qwen"), lowered.contains("vl") { return 0 }
+        if lowered.contains("llava") { return 1 }
+        return 2
     }
 }
 
@@ -82,17 +97,38 @@ enum SuggestionParser {
 
     /// Extracts the first {...} JSON object from AI text and maps its
     /// "group" onto a known MediaGroup (aliases like "screenshot" allowed).
+    /// Strict JSON yields strict=true. A loose `"group": value` pattern
+    /// (weak models that echo instead of emitting JSON) yields
+    /// strict=false — usable as a guess, never as a correction.
     static func parse(_ text: String) throws -> AISuggestion {
-        guard let start = text.firstIndex(of: "{"),
-              let end = text.lastIndex(of: "}"), start < end,
-              let data = text[start...end].data(using: .utf8),
-              let dto = try? JSONDecoder().decode(DTO.self, from: data),
-              let group = MediaGroup(aiName: dto.group)
-        else { throw AIClientError.parseFailed }
-        let tags = (dto.tags ?? [])
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        return AISuggestion(group: group, tags: Array(tags.prefix(6)))
+        if let start = text.firstIndex(of: "{"),
+           let end = text.lastIndex(of: "}"), start < end,
+           let data = text[start...end].data(using: .utf8),
+           let dto = try? JSONDecoder().decode(DTO.self, from: data),
+           let group = MediaGroup(aiName: dto.group) {
+            let tags = (dto.tags ?? [])
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return AISuggestion(group: group, tags: Array(tags.prefix(6)), strict: true)
+        }
+        if let group = groupFromPattern(text) {
+            return AISuggestion(group: group, tags: [], strict: false)
+        }
+        throw AIClientError.parseFailed
+    }
+
+    private static func groupFromPattern(_ text: String) -> MediaGroup? {
+        let lowered = text.lowercased()
+        guard let range = lowered.range(of: "group") else { return nil }
+        let rest = lowered[range.upperBound...]
+        guard let colon = rest.firstIndex(of: ":") else { return nil }
+        let after = rest[rest.index(after: colon)...]
+        let capture = after
+            .split(whereSeparator: { $0 == "," || $0 == "}" || $0 == "\"" || $0 == "\n" })
+            .first.map(String.init) ?? ""
+        let cleaned = capture.trimmingCharacters(
+            in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"")))
+        return MediaGroup(aiName: cleaned)
     }
 
     static func prompt(for fileURL: URL) -> String {
@@ -155,8 +191,10 @@ struct OllamaClient: AIProviderClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        // Short timeout: a slow AI must not block organizing. Rules fallback.
-        let (data, response) = try await SuggestionParser.session(timeoutInterval: 8).data(for: request)
+        // Image inference on CPU models legitimately takes >8s (qwen-vl
+        // measured ~19s). Background callers never block moves anyway.
+        let timeout: TimeInterval = message["images"] != nil ? 30 : 10
+        let (data, response) = try await SuggestionParser.session(timeoutInterval: timeout).data(for: request)
         try checkHTTP(response)
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let message = json["message"] as? [String: Any],
@@ -217,9 +255,11 @@ struct CustomURLClient: AIProviderClient {
         }
 
         var content: Any = SuggestionParser.prompt(for: fileURL)
+        var sendsImage = false
         let isImage = Classifier.group(forFileName: fileURL.lastPathComponent) == .images
         if settings.sendImageToAI, isImage,
            let b64 = SuggestionParser.imageBase64(for: fileURL) {
+            sendsImage = true
             content = [
                 ["type": "text", "text": SuggestionParser.prompt(for: fileURL)],
                 ["type": "image_url",
@@ -239,8 +279,8 @@ struct CustomURLClient: AIProviderClient {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        // Short timeout: a slow AI must not block organizing. Rules fallback.
-        let (data, response) = try await SuggestionParser.session(timeoutInterval: 8).data(for: request)
+        let timeout: TimeInterval = sendsImage ? 30 : 10
+        let (data, response) = try await SuggestionParser.session(timeoutInterval: timeout).data(for: request)
         try checkHTTP(response)
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]],

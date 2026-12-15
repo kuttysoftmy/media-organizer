@@ -1,8 +1,10 @@
 import Foundation
 
 /// Polls the watched folders and auto-moves settled files.
-/// Group comes from extension rules first; when an AI provider is
-/// configured its suggestion wins, and any AI failure falls back to rules.
+/// Rules move files instantly (never blocked by AI). AI then runs in
+/// the background: strict-JSON suggestions correct the group, others
+/// only add tags. Unknown-extension files wait for AI in parallel,
+/// falling back to Other.
 final class WatcherService {
     private let settings: Settings
     private(set) var organizer: Organizer
@@ -51,15 +53,34 @@ final class WatcherService {
 
     /// One pass. With force=false only settled files move (the auto path).
     /// force=true (Scan Now button) also moves files stable across 0.3s.
+    /// Known-extension files move by rules immediately; unknown ones are
+    /// collected and asked to AI in parallel below.
     func scanOnce(force: Bool = false) async {
         let now = Date()
+        var unknown: [URL] = []
         for file in organizer.candidateFiles() {
             if force {
                 guard await isStableNow(file) else { continue }
             } else {
                 guard organizer.isSettled(file, now: now) else { continue }
             }
-            await organize(file)
+            let ruleGroup = Classifier.group(forFileName: file.lastPathComponent)
+            if ruleGroup == .other, AIClientFactory.client(for: settings.provider) != nil {
+                unknown.append(file)
+                continue
+            }
+            if let dest = moveNow(file, group: ruleGroup, tags: []) {
+                scheduleBackgroundAI(at: dest, ruleGroup: ruleGroup)
+            }
+        }
+        if !unknown.isEmpty {
+            await withTaskGroup(of: Void.self) { group in
+                for file in unknown {
+                    group.addTask { [weak self] in
+                        await self?.organizeUnknown(file)
+                    }
+                }
+            }
         }
     }
 
@@ -74,10 +95,42 @@ final class WatcherService {
         return size() == first
     }
 
-    private func organize(_ file: URL) async {
-        var group = Classifier.group(forFileName: file.lastPathComponent)
-        var tags: [String] = []
+    @discardableResult
+    private func moveNow(_ file: URL, group: MediaGroup, tags: [String]) -> URL? {
+        do {
+            return try organizer.move(file, to: group, tags: tags)
+        } catch {
+            organizer.forget(file)
+            onStatus?("Move mudiyala: \(file.lastPathComponent)")
+            return nil
+        }
+    }
 
+    /// AI after the instant rules move: strict suggestions may correct
+    /// the group, any suggestion may add tags. Failures only update the
+    /// panel's AI error line — they never block or undo the move.
+    private func scheduleBackgroundAI(at dest: URL, ruleGroup: MediaGroup) {
+        guard let client = AIClientFactory.client(for: settings.provider) else { return }
+        let settings = self.settings
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let suggestion = try await client.suggest(for: dest, settings: settings)
+                self.lastAIError = nil
+                if suggestion.strict, suggestion.group != ruleGroup {
+                    _ = try? self.organizer.correctMove(at: dest, to: suggestion.group, tags: suggestion.tags)
+                } else if !suggestion.tags.isEmpty {
+                    _ = self.organizer.updateTags(at: dest, tags: suggestion.tags)
+                }
+            } catch {
+                self.lastAIError = error.localizedDescription
+            }
+        }
+    }
+
+    private func organizeUnknown(_ file: URL) async {
+        var group: MediaGroup = .other
+        var tags: [String] = []
         if let client = AIClientFactory.client(for: settings.provider) {
             do {
                 let suggestion = try await client.suggest(for: file, settings: settings)
@@ -86,15 +139,8 @@ final class WatcherService {
                 lastAIError = nil
             } catch {
                 lastAIError = error.localizedDescription
-                onStatus?("AI fail, rules use panren: \(error.localizedDescription)")
             }
         }
-
-        do {
-            try organizer.move(file, to: group, tags: tags)
-        } catch {
-            organizer.forget(file)
-            onStatus?("Move mudiyala: \(file.lastPathComponent)")
-        }
+        moveNow(file, group: group, tags: tags)
     }
 }

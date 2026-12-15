@@ -63,7 +63,8 @@ ON panna dhaan image bytes pogum (Custom URL na image Mac-a vittu veliya pogum).
 
 Fetch Models button provider models list fetch panni selector-la kaattum.
 Vision models-uku `• vision` tag varum. Model blank na, image-send ON bodhu
-first vision model auto-pick aagum.
+best vision model auto-pick aagum (qwen-vl preferred). Rules files-a
+instant move pannum; AI background-la tags/correction mattum seiyum.
 
 Test Connection button server reach aagudha nu kaatum.
 

@@ -19,7 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.statusController = statusController
 
         watcher.onMove = { [weak self] _ in
-            DispatchQueue.main.async { self?.statusController.refresh() }
+            // A successful move clears any stale status/error line.
+            DispatchQueue.main.async { self?.statusController.setStatusMessage("") }
         }
         watcher.onStatus = { [weak self] message in
             DispatchQueue.main.async { self?.statusController.setStatusMessage(message) }

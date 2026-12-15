@@ -143,10 +143,10 @@ final class StatusBarController: NSObject {
         if pending > 0 {
             text += "\nWaiting: \(pending) files"
         }
-        if !statusMessage.isEmpty {
-            text += "\n\(statusMessage)"
-        } else if let error = watcher.lastAIError {
+        if let error = watcher.lastAIError {
             text += "\nAI error: \(error)"
+        } else if !statusMessage.isEmpty {
+            text += "\n\(statusMessage)"
         }
         statusLabel?.stringValue = text
 
