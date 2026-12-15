@@ -74,4 +74,16 @@ Test Connection button server reach aagudha nu kaatum.
 ./build_app.sh
 ```
 
+## Windows
+
+Windows port `windows/` folder-la irukku. Same rules, same groups,
+same AI providers — system tray icon, Settings window, single-file
+`MediaOrganizer.exe`. Release zip-la `install_windows.ps1` irukkum;
+details [`windows/README.md`](windows/README.md)-la.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\build_windows.ps1
+powershell -ExecutionPolicy Bypass -File windows\install_windows.ps1 -AddToStartup
+```
+
 Powered by [KuttySoft](https://kuttysoft.com)

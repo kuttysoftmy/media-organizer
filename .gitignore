@@ -2,3 +2,10 @@
 MediaOrganizer.app/
 MediaOrganizer-v*.zip
 .DS_Store
+windows/.venv-build/
+windows/.venv/
+windows/build/
+windows/dist/
+windows/release/
+windows/*.spec
+__pycache__/

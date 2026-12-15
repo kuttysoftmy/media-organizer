@@ -1,0 +1,6 @@
+# Runtime deps for the tray icon only. The organizer core, watcher,
+# AI clients and the settings windows use the standard library alone,
+# so the app still runs (status/settings windows, no tray icon) when
+# these are missing.
+pystray>=0.19
+Pillow>=10
