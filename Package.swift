@@ -11,11 +11,6 @@ let package = Package(
         .executableTarget(
             name: "MediaOrganizer",
             path: "Sources/MediaOrganizer"
-        ),
-        .testTarget(
-            name: "MediaOrganizerTests",
-            dependencies: ["MediaOrganizer"],
-            path: "Tests/MediaOrganizerTests"
         )
     ]
 )

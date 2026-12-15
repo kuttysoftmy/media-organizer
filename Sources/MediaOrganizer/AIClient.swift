@@ -70,10 +70,10 @@ enum SuggestionParser {
         """
     }
 
-    static func session() -> URLSession {
+    static func session(timeoutInterval: TimeInterval = 20) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 20
-        config.timeoutIntervalForResource = 30
+        config.timeoutIntervalForRequest = timeoutInterval
+        config.timeoutIntervalForResource = timeoutInterval + 10
         return URLSession(configuration: config)
     }
 
@@ -119,7 +119,8 @@ struct OllamaClient: AIProviderClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await SuggestionParser.session().data(for: request)
+        // Short timeout: a slow AI must not block organizing. Rules fallback.
+        let (data, response) = try await SuggestionParser.session(timeoutInterval: 8).data(for: request)
         try checkHTTP(response)
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let message = json["message"] as? [String: Any],
@@ -196,7 +197,8 @@ struct CustomURLClient: AIProviderClient {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await SuggestionParser.session().data(for: request)
+        // Short timeout: a slow AI must not block organizing. Rules fallback.
+        let (data, response) = try await SuggestionParser.session(timeoutInterval: 8).data(for: request)
         try checkHTTP(response)
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]],

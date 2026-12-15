@@ -1,5 +1,23 @@
 import AppKit
 
+/// "Powered by KuttySoft" hyperlink field (https://kuttysoft.com).
+private func kuttySoftLinkField(frame: NSRect, alignment: NSTextAlignment) -> NSTextField {
+    let field = NSTextField(labelWithString: "")
+    field.alignment = alignment
+    field.isEditable = false
+    field.isSelectable = true
+    field.frame = frame
+    if let url = URL(string: "https://kuttysoft.com") {
+        field.attributedStringValue = NSAttributedString(string: "Powered by KuttySoft", attributes: [
+            .link: url,
+            .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: NSColor.linkColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ])
+    }
+    return field
+}
+
 /// Menu-bar controller: status item + popover panel (recent moves,
 /// Scan Now, Settings, Quit).
 final class StatusBarController: NSObject {
@@ -51,7 +69,7 @@ final class StatusBarController: NSObject {
 
     private func makePanelController() -> NSViewController {
         let width: CGFloat = 340
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 300))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 352))
 
         func label(_ text: String, size: CGFloat, bold: Bool = false, y: CGFloat) -> NSTextField {
             let field = NSTextField(wrappingLabelWithString: text)
@@ -64,11 +82,22 @@ final class StatusBarController: NSObject {
             return field
         }
 
-        _ = label("Media Organizer", size: 15, bold: true, y: 264)
+        _ = label("Media Organizer", size: 16, bold: true, y: 316)
         statusLabel = label("", size: 11, y: 240)
         statusLabel?.textColor = .secondaryLabelColor
-        activityLabel = label("Innaikku move onnum illa.", size: 11, y: 108)
-        activityLabel?.frame.size.height = 124
+        // Room for watching/destinations/AI/waiting lines.
+        statusLabel?.frame = NSRect(x: 16, y: 220, width: width - 32, height: 88)
+
+        let separator = NSBox(frame: NSRect(x: 16, y: 212, width: width - 32, height: 1))
+        separator.boxType = .separator
+        view.addSubview(separator)
+
+        activityLabel = label("Move history illa. File vandha inga theriyum.", size: 11, y: 92)
+        activityLabel?.frame.size.height = 116
+
+        let footer = kuttySoftLinkField(
+            frame: NSRect(x: 16, y: 58, width: width - 32, height: 18), alignment: .center)
+        view.addSubview(footer)
 
         func button(_ title: String, x: CGFloat, action: Selector) -> NSButton {
             let btn = NSButton(title: title, target: self, action: action)
@@ -109,7 +138,11 @@ final class StatusBarController: NSObject {
     func refresh() {
         let folders = Settings.shared.watchedFolders.map(\.lastPathComponent).joined(separator: ", ")
         let ai = settingsProviderLabel()
-        var text = "Watching: \(folders.isEmpty ? "onnum illa" : folders)\nAI: \(ai)"
+        var text = "Watching: \(folders.isEmpty ? "onnum illa" : folders)\nMoves to: Pictures, Pictures/Screenshot, Videos, Music, Documents\nAI: \(ai)"
+        let pending = watcher.organizer.candidateFiles().count
+        if pending > 0 {
+            text += "\nWaiting: \(pending) files"
+        }
         if !statusMessage.isEmpty {
             text += "\n\(statusMessage)"
         } else if let error = watcher.lastAIError {
@@ -119,7 +152,7 @@ final class StatusBarController: NSObject {
 
         let recent = Array(watcher.organizer.history.suffix(8)).reversed()
         if recent.isEmpty {
-            activityLabel?.stringValue = "Innaikku move onnum illa."
+            activityLabel?.stringValue = "Move history illa. File vandha inga theriyum."
         } else {
             activityLabel?.stringValue = recent.map { record in
                 var line = "\(record.fileName) → \(record.group.folderName)"
@@ -171,7 +204,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     private func buildWindow() {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 460),
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 490),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -183,7 +216,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window = win
 
         let content = win.contentView!
-        var y: CGFloat = 420
+        var y: CGFloat = 450
 
         func sectionLabel(_ text: String) {
             let field = NSTextField(labelWithString: text)
@@ -273,6 +306,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         testResultLabel.font = NSFont.systemFont(ofSize: 11)
         testResultLabel.frame = NSRect(x: 180, y: y - 8, width: 340, height: 36)
         content.addSubview(testResultLabel)
+
+        let footer = kuttySoftLinkField(
+            frame: NSRect(x: 320, y: 12, width: 200, height: 18), alignment: .right)
+        content.addSubview(footer)
     }
 
     private func loadValues() {

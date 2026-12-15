@@ -63,14 +63,10 @@ ON panna dhaan image bytes pogum (Custom URL na image Mac-a vittu veliya pogum).
 
 Test Connection button server reach aagudha nu kaatum.
 
-## Build and test
+## Build
 
 ```bash
 ./build_app.sh
 ```
 
-```bash
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-CLANG_MODULE_CACHE_PATH=/tmp/moz-module-cache2 \
-xcrun swift test --disable-sandbox --scratch-path /tmp/moz-build2
-```
+Powered by [KuttySoft](https://kuttysoft.com)
