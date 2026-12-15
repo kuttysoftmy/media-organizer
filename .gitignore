@@ -1,0 +1,4 @@
+.build/
+MediaOrganizer.app/
+MediaOrganizer-v*.zip
+.DS_Store
